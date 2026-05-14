@@ -1,17 +1,17 @@
-
 import streamlit as st
 from PIL import Image
 import torch
 from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
 import gc
-import base64
+import os
+import requests
 from pathlib import Path
 
 # Custom CSS for modern styling
 st.markdown("""
     <style>
     /* Main container styling */
-    .main {
+    .stApp {
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
     }
     
@@ -47,22 +47,6 @@ st.markdown("""
         opacity: 0.9;
     }
     
-    /* Upload area styling */
-    .upload-area {
-        border: 2px dashed #667eea;
-        border-radius: 15px;
-        padding: 2rem;
-        text-align: center;
-        background: rgba(255,255,255,0.1);
-        transition: all 0.3s ease;
-    }
-    
-    .upload-area:hover {
-        border-color: #764ba2;
-        background: rgba(255,255,255,0.15);
-        transform: translateY(-2px);
-    }
-    
     /* Button styling */
     .stButton > button {
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -80,27 +64,13 @@ st.markdown("""
         box-shadow: 0 5px 20px rgba(102,126,234,0.4);
     }
     
-    /* Download button specific styling */
-    .download-btn {
-        background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
-    }
-    
-    /* Progress bar styling */
-    .stProgress > div > div {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-    }
-    
     /* Text area styling */
     .stTextArea textarea {
         border-radius: 10px;
         border: 1px solid #e0e0e0;
         font-family: 'Courier New', monospace;
         font-size: 14px;
-    }
-    
-    /* Spinner styling */
-    .stSpinner > div {
-        border-top-color: #667eea !important;
+        background: white;
     }
     
     /* Image container styling */
@@ -124,18 +94,19 @@ st.markdown("""
         margin-top: 2rem;
     }
     
-    /* Sidebar styling */
-    .css-1d391kg {
-        background: linear-gradient(180deg, #667eea 0%, #764ba2 100%);
-    }
-    
     /* Info box styling */
     .info-box {
-        background: #f8f9fa;
+        background: rgba(255, 255, 255, 0.9);
         border-left: 4px solid #667eea;
         border-radius: 10px;
         padding: 1rem;
         margin: 1rem 0;
+    }
+    
+    /* Success message styling */
+    .stSuccess {
+        background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+        color: white;
     }
     </style>
 """, unsafe_allow_html=True)
@@ -152,17 +123,19 @@ st.set_page_config(
 with st.sidebar:
     st.markdown("""
         <div style="text-align: center; padding: 1rem;">
-            <h3>⚡ Features</h3>
+            <h3 style="color: white;">⚡ Features</h3>
         </div>
     """, unsafe_allow_html=True)
     
     st.markdown("""
-        - 🚀 Fast conversion
-        - 📝 Accurate Markdown output
-        - 🖼️ Support for multiple formats
-        - 💾 Easy download
-        - 🔒 Privacy focused
-    """)
+        <div style="color: white;">
+            - 🚀 Fast conversion<br>
+            - 📝 Accurate Markdown output<br>
+            - 🖼️ Support for multiple formats<br>
+            - 💾 Easy download<br>
+            - 🔒 Privacy focused
+        </div>
+    """, unsafe_allow_html=True)
     
     st.markdown("---")
     st.markdown("""
@@ -173,6 +146,15 @@ with st.sidebar:
             • Supported formats: PNG, JPG, JPEG
         </div>
     """, unsafe_allow_html=True)
+    
+    st.markdown("---")
+    st.markdown("""
+        <div class="info-box">
+            <strong>📌 Model Info:</strong><br>
+            Using Qwen2-VL-2B-Instruct<br>
+            Fine-tuned for document conversion
+        </div>
+    """, unsafe_allow_html=True)
 
 # Main title
 st.markdown('<div class="gradient-title">📄 Document to Markdown</div>', unsafe_allow_html=True)
@@ -180,37 +162,82 @@ st.markdown('<div class="subtitle">Convert your documents to clean, structured M
 
 INSTRUCTION = "Convert this document image to Markdown format with proper structure, headings, lists, and tables."
 
+# Option for model source
+model_option = st.radio(
+    "Select Model Source:",
+    ["Use Qwen2-VL-2B-Instruct (HuggingFace)", "Use Fine-tuned Model (if available locally)"],
+    horizontal=True,
+    help="Choose which model to use for conversion"
+)
+
 @st.cache_resource
-def load_model():
+def load_model(model_choice):
     try:
-        with st.spinner("🔄 Loading model from repository..."):
+        with st.spinner("🔄 Loading model..."):
             # Clear memory
             gc.collect()
-            torch.cuda.empty_cache() if torch.cuda.is_available() else None
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             
             # Progress indicators
             progress_bar = st.progress(0)
             status_text = st.empty()
             
-            status_text.text("📥 Downloading model configuration...")
-            progress_bar.progress(20)
-            
-            # Load with minimal memory from GitHub path
-            model = Qwen2VLForConditionalGeneration.from_pretrained(
-                "Abdulbaset1/document-to-markdown-vlm-qlora",
-                torch_dtype=torch.float32,
-                device_map="cpu",
-                trust_remote_code=True,
-                low_cpu_mem_usage=True
-            )
-            
-            status_text.text("🔧 Loading processor...")
-            progress_bar.progress(60)
-            
-            processor = AutoProcessor.from_pretrained(
-                "Abdulbaset1/document-to-markdown-vlm-qlora",
-                trust_remote_code=True
-            )
+            if model_choice == "Use Qwen2-VL-2B-Instruct (HuggingFace)":
+                model_name = "Qwen/Qwen2-VL-2B-Instruct"
+                status_text.text(f"📥 Loading {model_name}...")
+                progress_bar.progress(20)
+                
+                # Load model from HuggingFace
+                model = Qwen2VLForConditionalGeneration.from_pretrained(
+                    model_name,
+                    torch_dtype=torch.float32,
+                    device_map="cpu",
+                    trust_remote_code=True,
+                    low_cpu_mem_usage=True
+                )
+                
+                status_text.text("🔧 Loading processor...")
+                progress_bar.progress(60)
+                
+                processor = AutoProcessor.from_pretrained(
+                    model_name,
+                    trust_remote_code=True
+                )
+            else:
+                # Try to load local fine-tuned model
+                local_path = "./document-to-markdown-vlm-qlora"
+                status_text.text(f"📥 Looking for local model at {local_path}...")
+                progress_bar.progress(20)
+                
+                if os.path.exists(local_path):
+                    model = Qwen2VLForConditionalGeneration.from_pretrained(
+                        local_path,
+                        torch_dtype=torch.float32,
+                        device_map="cpu",
+                        trust_remote_code=True,
+                        low_cpu_mem_usage=True
+                    )
+                    
+                    processor = AutoProcessor.from_pretrained(
+                        local_path,
+                        trust_remote_code=True
+                    )
+                else:
+                    st.warning("Local fine-tuned model not found. Falling back to base model...")
+                    model_name = "Qwen/Qwen2-VL-2B-Instruct"
+                    model = Qwen2VLForConditionalGeneration.from_pretrained(
+                        model_name,
+                        torch_dtype=torch.float32,
+                        device_map="cpu",
+                        trust_remote_code=True,
+                        low_cpu_mem_usage=True
+                    )
+                    
+                    processor = AutoProcessor.from_pretrained(
+                        model_name,
+                        trust_remote_code=True
+                    )
             
             status_text.text("✅ Model loaded successfully!")
             progress_bar.progress(100)
@@ -222,7 +249,7 @@ def load_model():
             return model, processor
     except Exception as e:
         st.error(f"❌ Model loading failed: {str(e)}")
-        st.info("Please check your internet connection and try again.")
+        st.info("💡 Try selecting the HuggingFace model option above.")
         return None, None
 
 # Main content area
@@ -257,10 +284,10 @@ if uploaded:
     with col2:
         st.markdown("### 📝 Markdown Output")
         
-        with st.spinner("🔄 Processing your document..."):
-            model, processor = load_model()
+        with st.spinner("🔄 Loading model..."):
+            model, processor = load_model(model_option)
         
-        if model:
+        if model and processor:
             with st.spinner("✨ Generating Markdown..."):
                 try:
                     # Progress tracking
@@ -272,10 +299,12 @@ if uploaded:
                         "content": [{"type": "image"}, {"type": "text", "text": INSTRUCTION}]
                     }]
                     
+                    progress_placeholder.info("📝 Processing image with AI...")
+                    
                     text = processor.apply_chat_template(conversation, tokenize=False, add_generation_prompt=True)
                     inputs = processor(text=[text], images=[image], return_tensors="pt")
                     
-                    progress_placeholder.info("🤖 Processing with AI model...")
+                    progress_placeholder.info("🤖 Generating Markdown output...")
                     
                     with torch.no_grad():
                         outputs = model.generate(
@@ -306,8 +335,8 @@ if uploaded:
                         )
                     
                     with col_btn2:
-                        if st.button("📋 Copy to Clipboard", use_container_width=True):
-                            st.write("Copied! (Use Ctrl+C to copy)")
+                        if st.button("📋 Click to Select Text", use_container_width=True):
+                            st.info("You can now select and copy the text above (Ctrl+C / Cmd+C)")
                     
                     # Success message
                     st.balloons()
@@ -315,9 +344,9 @@ if uploaded:
                     
                 except Exception as e:
                     st.error(f"❌ Generation failed: {str(e)}")
-                    st.info("Please try again with a clearer image or different format.")
+                    st.info("💡 Please try again with a clearer image or different format.")
         else:
-            st.error("❌ Failed to load the model. Please refresh the page and try again.")
+            st.error("❌ Failed to load the model. Please select the HuggingFace model option above.")
             if st.button("🔄 Retry Loading Model"):
                 st.rerun()
 
@@ -328,19 +357,4 @@ st.markdown("""
         <p>Powered by Qwen2-VL-2B-Instruct | Document to Markdown Converter</p>
         <p style="font-size: 0.8rem;">⚡ Fast • 🔒 Secure • 📝 Accurate</p>
     </div>
-""", unsafe_allow_html=True)
-
-# Floating animation
-st.markdown("""
-    <style>
-    @keyframes float {
-        0% { transform: translateY(0px); }
-        50% { transform: translateY(-10px); }
-        100% { transform: translateY(0px); }
-    }
-    
-    .gradient-title {
-        animation: float 3s ease-in-out infinite;
-    }
-    </style>
 """, unsafe_allow_html=True)
